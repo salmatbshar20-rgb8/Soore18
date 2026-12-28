@@ -7,11 +7,13 @@ const app = express();
 app.use(cors({ origin: '*' }));
 app.use(express.json({ limit: '1mb' }));
 
+// بناء النطاقات بدقة تامة
 const HOST_DOMAIN = ["soore18", "onrender", "com"].join(".");
 const QX_DOMAIN = ["qxbroker", "com"].join(".");
 const QX_WS_ENDPOINT = "wss://ws2." + QX_DOMAIN + "/socket.io/?EIO=3&transport=websocket";
 const QX_ORIGIN = "https://" + QX_DOMAIN;
 
+// 1. قائمة التراخيص المعتمدة (أضف أو احذف أي اسم ترخيص للتحكم بالمشتركين)
 const ALLOWED_LICENSES = [
   "bshar",
   "vip1",
@@ -118,6 +120,7 @@ function connectRoomWS(room) {
       }
     }, 5000);
   });
+
   ws.on('message', (data) => {
     room.lastHeartbeat = Date.now();
     const str = data.toString();
@@ -182,6 +185,7 @@ function connectRoomWS(room) {
   });
 }
 
+// 2. محرك التحليل والتداول السحابي (التحليل عند 54 والدخول عند 00-01)
 setInterval(() => {
   const sec = new Date().getSeconds();
   Object.values(rooms).forEach(room => {
@@ -214,6 +218,7 @@ setInterval(() => {
   });
 }, 350);
 
+// 3. لوحة تحكم المالك لمراقبة التراخيص وحالة البث
 app.get('/admin', (req, res) => {
   const list = Object.values(rooms).map(r => ({
     license: r.license,
@@ -233,6 +238,7 @@ app.get('/admin', (req, res) => {
   });
 });
 
+// 4. جسر الأسعار والشموع الاحتياطية بدون تخزين مؤقت
 app.get(['/prices', '/u/:license/prices'], (req, res) => {
   res.set('Cache-Control', 'no-store');
   res.status(200).json({
@@ -243,6 +249,7 @@ app.get(['/prices', '/u/:license/prices'], (req, res) => {
   });
 });
 
+// 5. بوابة الاستقبال والمزامنة الذكية للتراخيص
 app.all(['/', '/status', '/sync', '/u/:license', '/u/:license/*'], (req, res) => {
   const license = req.params.license || req.query.key || "bshar";
   const room = getRoom(license);
@@ -286,6 +293,7 @@ app.all(['/', '/status', '/sync', '/u/:license', '/u/:license/*'], (req, res) =>
   res.status(200).json({ ...safeState, ok: true, status: "ok", healthy: true });
 });
 
+// 6. نبضة ذاتية كل 7 دقائق لمنع السكون 24/7
 setInterval(() => {
   https.get("https://" + HOST_DOMAIN + "/admin", (res) => res.resume()).on('error', () => {});
 }, 7 * 60 * 1000);
