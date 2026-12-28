@@ -7,8 +7,7 @@ const app = express();
 app.use(cors({ origin: '*' }));
 app.use(express.json());
 
-// بناء الروابط بطريقة آمنة تمنع أي تعديل نصي تلقائي
-const HOST_DOMAIN = "soore18.onrender.com";
+const HOST_DOMAIN = "https://onrender.com";
 const QX_DOMAIN = "qxbroker.com";
 const QX_WS_ENDPOINT = "wss://ws2." + QX_DOMAIN + "/socket.io/?EIO=3&transport=websocket";
 const QX_ORIGIN = "https://" + QX_DOMAIN;
@@ -40,7 +39,7 @@ let state = {
   lastHeartbeat: Date.now(),
   reconnectCount: 0,
   pairsCount: ALL_16_PAIRS.length,
-  message: "الخادم السحابي الذكي متصل ونشط 24/7"
+  message: "الخادم السحابي الفائق متصل ونشط 24/7"
 };
 
 let ws = null;
@@ -48,6 +47,7 @@ let pingTimer = null;
 let reconnectTimer = null;
 let watchdogTimer = null;
 const candles = {};
+const latestPrices = {};
 let pendingOrder = null;
 
 function clearAllTimers() {
@@ -63,7 +63,7 @@ function subscribeAllPairs() {
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(`42["instruments/update",{"asset":"${asset}","period":60}]`);
       }
-    }, index * 100);
+    }, index * 90);
   });
 }
 
@@ -72,7 +72,7 @@ function startSmartQuotexWS() {
 
   if (!state.ssid || !state.active) {
     state.connected = false;
-    state.message = state.ssid ? "متوقف يدوياً" : "متصل بالتطبيق · بانتظار مفتاح الجلسة";
+    state.message = state.ssid ? "متوقف يدوياً" : "الخادم السحابي جاهز · بانتظار التفويض";
     return;
   }
 
@@ -86,7 +86,7 @@ function startSmartQuotexWS() {
       "Origin": QX_ORIGIN,
       "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36"
     },
-    handshakeTimeout: 12000
+    handshakeTimeout: 10000
   });
 
   ws.on('open', () => {
@@ -103,13 +103,13 @@ function startSmartQuotexWS() {
       }
     }, 15000);
 
-    // 2. حارس المراقبة الذكي: إذا تجمدت البيانات أكثر من 25 ثانية يعيد الاتصال فوراً
+    // 2. حارس المراقبة الذكي: يعيد الاتصال خلال 1.5 ثانية إذا توقفت التكات 20 ثانية
     watchdogTimer = setInterval(() => {
-      if (state.active && state.ssid && Date.now() - state.lastHeartbeat > 25000) {
+      if (state.active && state.ssid && Date.now() - state.lastHeartbeat > 20000) {
         state.reconnectCount++;
         startSmartQuotexWS();
       }
-    }, 10000);
+    }, 8000);
   });
 
   ws.on('message', (data) => {
@@ -128,13 +128,15 @@ function startSmartQuotexWS() {
         const [asset, ts, price] = payload;
         const val = parseFloat(price);
         if (!asset || isNaN(val)) return;
+
+        latestPrices[asset] = { price: val, time: Date.now() };
         const min = Math.floor(Number(ts) / 60) * 60;
         if (!candles[asset]) candles[asset] = [];
         const arr = candles[asset];
         const last = arr[arr.length - 1];
         if (!last || last.time < min) {
           arr.push({ time: min, open: val, high: val, low: val, close: val });
-          if (arr.length > 35) arr.shift();
+          if (arr.length > 40) arr.shift();
         } else {
           last.close = val;
           if (val > last.high) last.high = val;
@@ -169,13 +171,13 @@ function startSmartQuotexWS() {
     state.connected = false;
     if (state.active && state.ssid) {
       state.reconnectCount++;
-      state.message = "إعادة اتصال ذكية بالمنصة خلال ثانيتين...";
-      reconnectTimer = setTimeout(startSmartQuotexWS, 2000);
+      state.message = "إعادة اتصال فورية خلال 1.5 ثانية...";
+      reconnectTimer = setTimeout(startSmartQuotexWS, 1500);
     }
   });
 }
 
-// 3. محرك التحليل والتنفيذ السحابي (التحليل عند 54 والدخول عند 00-01)
+// 3. محرك التحليل والتنفيذ السحابي الدقيق (التحليل عند 54 والدخول عند 00-01)
 setInterval(() => {
   if (!state.active || !state.connected) return;
   const sec = new Date().getSeconds();
@@ -207,7 +209,18 @@ setInterval(() => {
   }
 }, 400);
 
-// بوابة المزامنة الذكية مع تطبيق الهاتف
+// 4. جسر الأسعار والشموع المستقرة لمنع وميض الشارت وتقطيع الـ VPN في التطبيق
+app.get('/prices', (req, res) => {
+  res.status(200).json({
+    ok: true,
+    connected: state.connected,
+    prices: latestPrices,
+    candles,
+    timestamp: Date.now()
+  });
+});
+
+// بوابة المزامنة والفحص الشاملة للتطبيق
 app.all('*', (req, res) => {
   const body = req.body || {};
   let needRestart = false;
@@ -250,13 +263,13 @@ app.all('*', (req, res) => {
   res.status(200).json({ ...state, ok: true, status: "ok", healthy: true });
 });
 
-// 4. منع السكون 24/7: نبضة ذاتية خارجية كل 8 دقائق
+// 5. منع السكون 24/7: نبضة ذاتية خارجية كل 8 دقائق
 setInterval(() => {
-  https.get("https://" + HOST_DOMAIN + "/ping", (res) => res.resume()).on('error', () => {});
+  https.get("https://" + HOST_DOMAIN + "/prices", (res) => res.resume()).on('error', () => {});
 }, 8 * 60 * 1000);
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
-  console.log(`DOLLAR 701 Smart Cloud 24/7 running on port ${PORT}`);
+  console.log(`DOLLAR 701 Ultra Cloud Server 24/7 active on port ${PORT}`);
   if (state.ssid) startSmartQuotexWS();
 });
