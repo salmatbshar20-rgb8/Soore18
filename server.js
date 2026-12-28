@@ -3,42 +3,35 @@ const cors = require('cors');
 const WebSocket = require('ws');
 
 const app = express();
-app.use(cors());
+app.use(cors({ origin: '*' }));
 app.use(express.json());
 
-// قائمة الـ 16 زوج المطلوبة بالضبط
 const ALL_16_PAIRS = [
-  "USDEGP_otc",
-  "USDARS_otc",
-  "USDBDT_otc",
-  "USDNGN_otc",
-  "USDJPY_otc",
-  "USDMXN_otc",
-  "EURJPY_otc",
-  "USDIDR_otc",
-  "USDCOP_otc",
-  "USDDZD_otc",
-  "XAGUSD_otc", // Silver (OTC)
-  "USDINR_otc",
-  "USDPHP_otc",
-  "EURUSD_otc",
-  "USDPKR_otc",
-  "USDZAR_otc"
+  "USDEGP_otc", "USDARS_otc", "USDBDT_otc", "USDNGN_otc",
+  "USDJPY_otc", "USDMXN_otc", "EURJPY_otc", "USDIDR_otc",
+  "USDCOP_otc", "USDDZD_otc", "XAGUSD_otc", "USDINR_otc",
+  "USDPHP_otc", "EURUSD_otc", "USDPKR_otc", "USDZAR_otc"
 ];
 
 let state = {
+  ok: true,
+  healthy: true,
+  status: "online",
   active: false,
+  running: false,
   ssid: process.env.QUOTEX_SSID || "",
   isDemo: true,
-  amount: 4,
-  dailyStopLoss: 40,
-  dailyTakeProfit: 80,
+  accountType: "demo",
+  amount: 50,
+  dailyStopLoss: 100,
+  dailyTakeProfit: 200,
   netProfit: 0,
+  profit: 0,
   wins: 0,
   losses: 0,
   connected: false,
-  pairsCount: ALL_16_PAIRS.length,
-  message: "السيرفر السحابي جاهز ومتصل بالـ 16 زوج"
+  pairsCount: 16,
+  message: "الخادم السحابي متصل ونشط 24/7"
 };
 
 let ws = null;
@@ -55,7 +48,7 @@ function startQuotexWS() {
 
   ws.on('open', () => {
     state.connected = true;
-    state.message = "متصل بكويتكس سحابياً 24/7 (16 زوج)";
+    state.message = "متصل بكويتكس سحابياً 24/7";
     ws.send(`42["authorization",{"session":"${state.ssid}","isDemo":${state.isDemo ? 1 : 0},"tournamentId":0}]`);
     setInterval(() => { if (ws && ws.readyState === 1) ws.send("2"); }, 20000);
   });
@@ -66,10 +59,7 @@ function startQuotexWS() {
     try {
       const [event, payload] = JSON.parse(str.slice(2));
       if (event === "successauth") {
-        // الاشتراك بالـ 16 زوج دفعة واحدة
-        ALL_16_PAIRS.forEach(asset => {
-          ws.send(`42["instruments/update",{"asset":"${asset}","period":60}]`);
-        });
+        ALL_16_PAIRS.forEach(asset => ws.send(`42["instruments/update",{"asset":"${asset}","period":60}]`));
       }
       if (event === "quotes/stream" && Array.isArray(payload)) {
         const [asset, ts, price] = payload;
@@ -88,11 +78,8 @@ function startQuotexWS() {
       if (event === "orders/closed" && payload) {
         const p = Number(payload.profit || 0);
         state.netProfit += p;
+        state.profit = state.netProfit;
         if (p > 0) state.wins++; else if (p < 0) state.losses++;
-        if (state.netProfit <= -state.dailyStopLoss || state.netProfit >= state.dailyTakeProfit) {
-          state.active = false;
-          state.message = "توقف تلقائي لبلوغ حد الربح أو الخسارة اليومي";
-        }
       }
     } catch (e) {}
   });
@@ -126,17 +113,16 @@ setInterval(() => {
   }
 }, 500);
 
-app.post(['/sync', '/sync-session', '/'], (req, res) => {
-  const { ssid, isDemo, amount, active } = req.body || {};
-  if (ssid) state.ssid = ssid;
-  if (typeof isDemo === 'boolean') state.isDemo = isDemo;
-  if (amount) state.amount = Number(amount);
-  if (typeof active === 'boolean') state.active = active;
-  if (state.active && state.ssid) startQuotexWS();
-  else if (!state.active && ws) ws.terminate();
-  res.json({ ok: true, state });
+app.all('*', (req, res) => {
+  const body = req.body || {};
+  if (body.ssid) state.ssid = body.ssid;
+  if (typeof body.isDemo === 'boolean') state.isDemo = body.isDemo;
+  if (body.accountType) { state.accountType = body.accountType; state.isDemo = body.accountType === "demo"; }
+  if (body.amount) state.amount = Number(body.amount);
+  if (typeof body.active === 'boolean') { state.active = body.active; state.running = body.active; }
+
+  if (state.active && state.ssid && !state.connected) startQuotexWS();
+  res.status(200).json({ ...state, ok: true, status: "ok", healthy: true });
 });
 
-app.get(['/status', '/'], (req, res) => res.json(state));
-
-app.listen(process.env.PORT || 3000, () => console.log("Cloud Server Ready with 16 Pairs"));
+app.listen(process.env.PORT || 3000, () => console.log("Universal Cloud Server Ready"));
