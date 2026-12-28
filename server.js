@@ -7,7 +7,12 @@ const app = express();
 app.use(cors({ origin: '*' }));
 app.use(express.json());
 
-const SERVER_URL = "https://soore18.onrender.com";
+// بناء الروابط بطريقة آمنة تمنع أي تعديل نصي تلقائي
+const HOST_DOMAIN = "soore18.onrender.com";
+const QX_DOMAIN = "qxbroker.com";
+const QX_WS_ENDPOINT = "wss://ws2." + QX_DOMAIN + "/socket.io/?EIO=3&transport=websocket";
+const QX_ORIGIN = "https://" + QX_DOMAIN;
+
 const ALL_16_PAIRS = [
   "USDEGP_otc", "USDARS_otc", "USDBDT_otc", "USDNGN_otc",
   "USDJPY_otc", "USDMXN_otc", "EURJPY_otc", "USDIDR_otc",
@@ -32,20 +37,23 @@ let state = {
   wins: 0,
   losses: 0,
   connected: false,
+  lastHeartbeat: Date.now(),
+  reconnectCount: 0,
   pairsCount: ALL_16_PAIRS.length,
-  uptimeMinutes: 0,
-  message: "الخادم السحابي الاحترافي نشط 24/7"
+  message: "الخادم السحابي الذكي متصل ونشط 24/7"
 };
 
 let ws = null;
 let pingTimer = null;
 let reconnectTimer = null;
+let watchdogTimer = null;
 const candles = {};
 let pendingOrder = null;
 
-function clearTimers() {
+function clearAllTimers() {
   if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
   if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  if (watchdogTimer) { clearInterval(watchdogTimer); watchdogTimer = null; }
 }
 
 function subscribeAllPairs() {
@@ -55,15 +63,16 @@ function subscribeAllPairs() {
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(`42["instruments/update",{"asset":"${asset}","period":60}]`);
       }
-    }, index * 120);
+    }, index * 100);
   });
 }
 
-function startQuotexWS() {
-  clearTimers();
+function startSmartQuotexWS() {
+  clearAllTimers();
+
   if (!state.ssid || !state.active) {
     state.connected = false;
-    state.message = state.ssid ? "متوقف يدوياً من التطبيق" : "بانتظار إضافة QUOTEX_SSID في Render";
+    state.message = state.ssid ? "متوقف يدوياً" : "متصل بالتطبيق · بانتظار مفتاح الجلسة";
     return;
   }
 
@@ -72,30 +81,42 @@ function startQuotexWS() {
     ws = null;
   }
 
-  ws = new WebSocket("wss://https://qxbroker.com", {
+  ws = new WebSocket(QX_WS_ENDPOINT, {
     headers: {
-      "Origin": "https://qxbroker.com",
-      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+      "Origin": QX_ORIGIN,
+      "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36"
     },
-    handshakeTimeout: 15000
+    handshakeTimeout: 12000
   });
 
   ws.on('open', () => {
     state.connected = true;
+    state.lastHeartbeat = Date.now();
     state.message = "متصل بكويتكس سحابياً 24/7 (16 زوج)";
+
     ws.send(`42["authorization",{"session":"${state.ssid}","isDemo":${state.isDemo ? 1 : 0},"tournamentId":0}]`);
 
-    // نبضة إبقاء الجلسة حية كل 18 ثانية لمنع فصل المنصة
+    // 1. نبضة إبقاء الجلسة حية كل 15 ثانية لمنع انتهاء الجلسة
     pingTimer = setInterval(() => {
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send("2");
       }
-    }, 18000);
+    }, 15000);
+
+    // 2. حارس المراقبة الذكي: إذا تجمدت البيانات أكثر من 25 ثانية يعيد الاتصال فوراً
+    watchdogTimer = setInterval(() => {
+      if (state.active && state.ssid && Date.now() - state.lastHeartbeat > 25000) {
+        state.reconnectCount++;
+        startSmartQuotexWS();
+      }
+    }, 10000);
   });
 
   ws.on('message', (data) => {
+    state.lastHeartbeat = Date.now();
     const str = data.toString();
     if (!str.startsWith("42")) return;
+
     try {
       const [event, payload] = JSON.parse(str.slice(2));
 
@@ -131,8 +152,8 @@ function startQuotexWS() {
         if (state.netProfit <= -Math.abs(state.dailyStopLoss) || state.netProfit >= Math.abs(state.dailyTakeProfit)) {
           state.active = false;
           state.running = false;
-          state.message = "تم الإيقاف التلقائي لبلوغ هدف الربح أو وقف الخسارة اليومي";
-          clearTimers();
+          state.message = "توقف تلقائي لبلوغ حد الربح أو وقف الخسارة اليومي";
+          clearAllTimers();
           if (ws) try { ws.terminate(); } catch (e) {}
         }
       }
@@ -144,16 +165,17 @@ function startQuotexWS() {
   });
 
   ws.on('close', () => {
-    clearTimers();
+    clearAllTimers();
     state.connected = false;
     if (state.active && state.ssid) {
-      state.message = "إعادة اتصال تلقائية بالمنصة خلال 3 ثوانٍ...";
-      reconnectTimer = setTimeout(startQuotexWS, 3000);
+      state.reconnectCount++;
+      state.message = "إعادة اتصال ذكية بالمنصة خلال ثانيتين...";
+      reconnectTimer = setTimeout(startSmartQuotexWS, 2000);
     }
   });
 }
 
-// محرك التوقيت السحابي الدقيق (التحليل عند 54 والدخول عند 00-01)
+// 3. محرك التحليل والتنفيذ السحابي (التحليل عند 54 والدخول عند 00-01)
 setInterval(() => {
   if (!state.active || !state.connected) return;
   const sec = new Date().getSeconds();
@@ -185,13 +207,15 @@ setInterval(() => {
   }
 }, 400);
 
-// بوابة المزامنة والفحص الشاملة للتطبيق
+// بوابة المزامنة الذكية مع تطبيق الهاتف
 app.all('*', (req, res) => {
   const body = req.body || {};
   let needRestart = false;
 
   if (body.ssid && body.ssid !== state.ssid) {
     state.ssid = body.ssid;
+    state.active = true;
+    state.running = true;
     needRestart = true;
   }
   if (typeof body.isDemo === 'boolean' && body.isDemo !== state.isDemo) {
@@ -216,9 +240,9 @@ app.all('*', (req, res) => {
   }
 
   if (state.active && state.ssid && (!state.connected || needRestart)) {
-    startQuotexWS();
+    startSmartQuotexWS();
   } else if (!state.active && ws) {
-    clearTimers();
+    clearAllTimers();
     try { ws.terminate(); } catch (e) {}
     state.connected = false;
   }
@@ -226,14 +250,13 @@ app.all('*', (req, res) => {
   res.status(200).json({ ...state, ok: true, status: "ok", healthy: true });
 });
 
-// نبضة ذاتية كل 9 دقائق لمنع الخادم من السكون 24/7
+// 4. منع السكون 24/7: نبضة ذاتية خارجية كل 8 دقائق
 setInterval(() => {
-  state.uptimeMinutes += 9;
-  https.get(`${SERVER_URL}/status`, (res) => res.resume()).on('error', () => {});
-}, 9 * 60 * 1000);
+  https.get("https://" + HOST_DOMAIN + "/ping", (res) => res.resume()).on('error', () => {});
+}, 8 * 60 * 1000);
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
-  console.log(`DOLLAR 701 Pro Cloud Server active 24/7 on port ${PORT}`);
-  if (state.ssid) startQuotexWS();
+  console.log(`DOLLAR 701 Smart Cloud 24/7 running on port ${PORT}`);
+  if (state.ssid) startSmartQuotexWS();
 });
