@@ -63,13 +63,13 @@ function stopRoom(room, msg) {
     room.ws = null;
   }
   room.connected = false;
-  room.message = msg || "تم إيقاف السيرفر السحابي بنجاح";
+  if (msg) room.message = msg;
 }
 
 function startRoom(room) {
-  stopRoom(room, "⏳ جاري فحص الاتصال ومفتاح الجلسة...");
+  stopRoom(room, "⚡ جاري تأسيس الاتصال السحابي فائق السرعة...");
   if (!room.ssid || room.ssid.length < 15) {
-    room.message = "❌ خطأ: مفتاح الجلسة (SSID) غير مكتمل أو فارغ";
+    room.message = "❌ خطأ: مفتاح الجلسة (SSID) قصير أو غير مكتمل";
     return;
   }
   room.active = true;
@@ -77,8 +77,10 @@ function startRoom(room) {
   const ws = new WebSocket(QX_WS_ENDPOINT, {
     headers: {
       "Origin": QX_ORIGIN,
-      "User-Agent": "Mozilla/5.0 (Linux; Android 13; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36",
-      "Accept-Language": "ar,en-US;q=0.9,en;q=0.8",
+      "User-Agent": "Mozilla/5.0 (Linux; Android 14; SM-S928B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+      "Accept-Language": "en-US,en;q=0.9,ar;q=0.8",
+      "Cache-Control": "no-cache",
+      "Pragma": "no-cache",
       "Cookie": `ssid=${room.ssid}`
     },
     handshakeTimeout: 10000,
@@ -89,7 +91,7 @@ function startRoom(room) {
   ws.on('open', () => {
     room.connected = true;
     room.lastHeartbeat = Date.now();
-    room.message = "🔑 تم الاتصال بالخادم · جاري التحقق من صلاحية الجلسة...";
+    room.message = "🔑 تم فتح القناة · جاري توثيق الجلسة...";
     ws.send(`42["authorization",{"session":"${room.ssid}","isDemo":${room.isDemo ? 1 : 0},"tournamentId":0}]`);
 
     room.authTimeoutTimer = setTimeout(() => {
@@ -100,16 +102,16 @@ function startRoom(room) {
 
     room.pingTimer = setInterval(() => {
       if (room.ws && room.ws.readyState === WebSocket.OPEN) room.ws.send("2");
-    }, 12000);
+    }, 10000);
   });
 
   ws.on('unexpected-response', (req, res) => {
-    stopRoom(room, `🚫 حظر من المنصة (كود ${res.statusCode}) · السيرفر السحابي محجوب من Cloudflare`);
+    stopRoom(room, `🚫 حظر حماية (كود ${res.statusCode}) · السيرفر محجوب من Cloudflare`);
   });
 
   ws.on('error', (err) => {
     room.connected = false;
-    room.message = `❌ خطأ في اتصال السيرفر: ${err.message}`;
+    room.message = `❌ خطأ في الشبكة: ${err.message}`;
   });
 
   ws.on('message', (data) => {
@@ -121,17 +123,17 @@ function startRoom(room) {
       if (event === "successauth") {
         room.authenticated = true;
         if (room.authTimeoutTimer) { clearTimeout(room.authTimeoutTimer); room.authTimeoutTimer = null; }
-        room.message = `✅ الجلسة صالحة ومتصلة 24/7 · ترخيص (${room.license})`;
+        room.message = `🟢 متصل ويعمل بقوة 24/7 · ترخيص (${room.license})`;
         ALL_16_PAIRS.forEach((asset, idx) => {
           setTimeout(() => {
             if (room.ws && room.ws.readyState === WebSocket.OPEN) {
               room.ws.send(`42["instruments/update",{"asset":"${asset}","period":60}]`);
             }
-          }, idx * 60);
+          }, idx * 50);
         });
       }
       if (event === "error" || event === "failauth") {
-        stopRoom(room, "❌ الجلسة منتهية الصلاحية (Invalid SSID) · يرجى استخراج مفتاح جديد");
+        stopRoom(room, "❌ مفتاح الجلسة (SSID) منتهي الصلاحية · استخرج مفتاحاً جديداً");
       }
       if (event === "quotes/stream" && Array.isArray(payload)) {
         const [asset, ts, price] = payload;
@@ -162,10 +164,10 @@ function startRoom(room) {
   ws.on('close', (code) => {
     room.connected = false;
     if (room.active && !room.authenticated) {
-      stopRoom(room, `❌ الجلسة منتهية أو مرفوضة (كود الإغلاق ${code}) · جدّد مفتاح SSID`);
+      stopRoom(room, `❌ الجلسة مرفوضة أو منتهية (كود ${code}) · جدّد مفتاح SSID`);
     } else if (room.active && room.ssid) {
-      room.message = `🔄 انقطع الاتصال مؤقتاً (كود ${code}) · جاري إعادة الربط...`;
-      room.reconnectTimer = setTimeout(() => startRoom(room), 2000);
+      room.message = `🔄 انقطع الاتصال مؤقتاً (كود ${code}) · إعادة ربط فورية...`;
+      room.reconnectTimer = setTimeout(() => startRoom(room), 1500);
     }
   });
 }
@@ -198,12 +200,12 @@ setInterval(() => {
 
 app.all('/api/control/:license', (req, res) => {
   const room = getRoom(req.params.license);
-  if (!room) return res.status(403).json({ ok: false });
+  if (!room) return res.status(403).json({ ok: false, message: "ترخيص غير صالح" });
   if (req.method === 'POST') {
     const { action, ssid, isDemo, amount } = req.body || {};
-    if (ssid) room.ssid = ssid;
+    if (ssid && ssid.length > 5) room.ssid = ssid.trim();
     if (typeof isDemo === 'boolean') room.isDemo = isDemo;
-    if (amount > 0) room.amount = amount;
+    if (amount > 0) room.amount = Number(amount);
     if (action === 'start') startRoom(room);
     else if (action === 'stop') stopRoom(room, "⏹ متوقف يدوياً · يمكنك الآن فتح المنصة بأمان");
   }
@@ -220,4 +222,4 @@ setInterval(() => {
 }, 7 * 60 * 1000);
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`DOLLAR 701 VIP Smart Diagnostic Server ready on port ${PORT}`));
+app.listen(PORT, () => console.log(`DOLLAR 701 VIP Pro Server active on port ${PORT}`));
