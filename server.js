@@ -31,28 +31,16 @@ function getRoom(licenseKey) {
     const envSsid = key === "bshar" ? String(process.env.QUOTEX_SSID || "").trim() : "";
     rooms[key] = {
       license: key,
-      ok: true,
-      healthy: true,
-      status: "online",
-      active: Boolean(envSsid),
-      running: Boolean(envSsid),
+      active: false,
       ssid: envSsid,
       isDemo: true,
-      accountType: "demo",
       amount: 50,
-      dailyStopLoss: 150,
-      dailyTakeProfit: 300,
       netProfit: 0,
-      profit: 0,
       wins: 0,
       losses: 0,
       connected: false,
-      phoneOnline: false,
-      lastPhonePing: 0,
       lastHeartbeat: Date.now(),
-      reconnectCount: 0,
-      pairsCount: ALL_16_PAIRS.length,
-      message: `خادم الأمير السحابي نشط 24/7 · ترخيص (${key})`,
+      message: `متوقف · جاهز للتشغيل · ترخيص (${key})`,
       ws: null,
       pingTimer: null,
       reconnectTimer: null,
@@ -62,7 +50,8 @@ function getRoom(licenseKey) {
   return rooms[key];
 }
 
-function disconnectRoomWS(room, reasonMsg) {
+function stopRoom(room, msg) {
+  room.active = false;
   if (room.pingTimer) { clearInterval(room.pingTimer); room.pingTimer = null; }
   if (room.reconnectTimer) { clearTimeout(room.reconnectTimer); room.reconnectTimer = null; }
   if (room.ws) {
@@ -70,17 +59,16 @@ function disconnectRoomWS(room, reasonMsg) {
     room.ws = null;
   }
   room.connected = false;
-  if (reasonMsg) room.message = reasonMsg;
+  room.message = msg || "تم إيقاف السيرفر السحابي بنجاح";
 }
 
-function connectRoomWS(room) {
-  if (room.phoneOnline && Date.now() - room.lastPhonePing < 18000) {
-    disconnectRoomWS(room, `وضع الاستعداد · المنصة نشطة على هاتفك (منع تصادم الجلسات)`);
+function startRoom(room) {
+  stopRoom(room, "جاري الاتصال بالمنصة...");
+  if (!room.ssid) {
+    room.message = "يرجى إدخال مفتاح الجلسة (SSID) أولاً";
     return;
   }
-
-  disconnectRoomWS(room);
-  if (!room.ssid || !room.active) return;
+  room.active = true;
 
   const ws = new WebSocket(QX_WS_ENDPOINT, {
     headers: { "Origin": QX_ORIGIN, "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36" },
@@ -92,7 +80,7 @@ function connectRoomWS(room) {
   ws.on('open', () => {
     room.connected = true;
     room.lastHeartbeat = Date.now();
-    room.message = `السيرفر يستلم التداول السحابي 24/7 · ترخيص (${room.license})`;
+    room.message = `متصل ويعمل سحابياً 24/7 · ترخيص (${room.license})`;
     ws.send(`42["authorization",{"session":"${room.ssid}","isDemo":${room.isDemo ? 1 : 0},"tournamentId":0}]`);
     room.pingTimer = setInterval(() => {
       if (room.ws && room.ws.readyState === WebSocket.OPEN) room.ws.send("2");
@@ -125,7 +113,7 @@ function connectRoomWS(room) {
         const last = arr[arr.length - 1];
         if (!last || last.time < min) {
           arr.push({ time: min, open: val, high: val, low: val, close: val });
-          if (arr.length > 120) arr.shift();
+          if (arr.length > 60) arr.shift();
         } else {
           last.close = val;
           if (val > last.high) last.high = val;
@@ -135,7 +123,6 @@ function connectRoomWS(room) {
       if (event === "orders/closed" && payload) {
         const p = Number(payload.profit || 0);
         room.netProfit = Number((room.netProfit + p).toFixed(2));
-        room.profit = room.netProfit;
         if (p > 0) room.wins++; else if (p < 0) room.losses++;
       }
     } catch (e) {}
@@ -143,23 +130,11 @@ function connectRoomWS(room) {
 
   ws.on('close', () => {
     room.connected = false;
-    if (room.active && room.ssid && (!room.phoneOnline || Date.now() - room.lastPhonePing >= 18000)) {
-      room.reconnectCount++;
-      room.reconnectTimer = setTimeout(() => connectRoomWS(room), 1500);
+    if (room.active && room.ssid) {
+      room.reconnectTimer = setTimeout(() => startRoom(room), 1500);
     }
   });
 }
-
-setInterval(() => {
-  Object.values(rooms).forEach(room => {
-    if (room.phoneOnline && Date.now() - room.lastPhonePing > 18000) {
-      room.phoneOnline = false;
-      if (room.active && room.ssid && !room.connected) {
-        connectRoomWS(room);
-      }
-    }
-  });
-}, 4000);
 
 setInterval(() => {
   const sec = new Date().getSeconds();
@@ -168,13 +143,13 @@ setInterval(() => {
     if (sec === 54) {
       let best = null;
       for (const [asset, rows] of Object.entries(globalCandles)) {
-        if (rows.length < 10) continue;
+        if (rows.length < 15) continue;
         const last = rows[rows.length - 1], prev = rows[rows.length - 2];
         const ema5 = rows.slice(-5).reduce((a, b) => a + b.close, 0) / 5;
-        const ema10 = rows.slice(-10).reduce((a, b) => a + b.close, 0) / 10;
+        const ema14 = rows.slice(-14).reduce((a, b) => a + b.close, 0) / 14;
         const momentum = Math.abs(last.close - prev.close) / prev.close;
-        if (ema5 > ema10 && last.close > prev.close && (!best || momentum > best.momentum)) best = { asset, action: "call", momentum };
-        else if (ema5 < ema10 && last.close < prev.close && (!best || momentum > best.momentum)) best = { asset, action: "put", momentum };
+        if (ema5 > ema14 && last.close > prev.close && (!best || momentum > best.momentum)) best = { asset, action: "call", momentum };
+        else if (ema5 < ema14 && last.close < prev.close && (!best || momentum > best.momentum)) best = { asset, action: "put", momentum };
       }
       room.pendingOrder = best;
     }
@@ -182,63 +157,28 @@ setInterval(() => {
       const order = room.pendingOrder;
       room.pendingOrder = null;
       room.ws.send(`42["orders/open",{"asset":"${order.asset}","amount":${room.amount},"time":60,"action":"${order.action}","isDemo":${room.isDemo ? 1 : 0},"requestId":${Date.now()},"optionType":100}]`);
-      room.message = `صفقة سحابية (${room.license}): ${order.action.toUpperCase()} على ${order.asset}`;
+      room.message = `صفقة منفذة: ${order.action.toUpperCase()} على ${order.asset} ($${room.amount})`;
     }
   });
 }, 350);
 
+app.all('/api/control/:license', (req, res) => {
+  const room = getRoom(req.params.license);
+  if (!room) return res.status(403).json({ ok: false });
+  if (req.method === 'POST') {
+    const { action, ssid, isDemo, amount } = req.body || {};
+    if (ssid) room.ssid = ssid;
+    if (typeof isDemo === 'boolean') room.isDemo = isDemo;
+    if (amount > 0) room.amount = amount;
+    if (action === 'start') startRoom(room);
+    else if (action === 'stop') stopRoom(room, "متوقف يدوياً · يمكنك الآن فتح المنصة بأمان");
+  }
+  const { ws, pingTimer, reconnectTimer, pendingOrder, ssid, ...safe } = room;
+  res.json({ ok: true, ...safe });
+});
+
 app.get('/admin', (req, res) => {
-  const list = Object.values(rooms).map(r => ({
-    license: r.license,
-    phoneOnline: r.phoneOnline,
-    cloudConnected: r.connected,
-    active: r.active,
-    hasSsid: Boolean(r.ssid),
-    netProfit: r.netProfit,
-    wins: r.wins,
-    losses: r.losses,
-    message: r.message
-  }));
-  res.json({ ok: true, allowedLicenses: ALLOWED_LICENSES, activeRooms: list });
-});
-
-app.get(['/prices', '/u/:license/prices'], (req, res) => {
-  res.set('Cache-Control', 'no-store');
-  res.status(200).json({ ok: true, prices: globalPrices, candles: globalCandles, timestamp: Date.now() });
-});
-
-app.all('*', (req, res) => {
-  const match = req.path.match(/^\/u\/([^\/]+)/);
-  const license = match ? match[1] : (req.query.key || "bshar");
-  const room = getRoom(license);
-  if (!room) return res.status(403).json({ ok: false, error: "ترخيص غير صالح" });
-
-  const body = req.body || {};
-  if (req.method === 'POST' || body.ping || body.ssid || body.quotexConnected) {
-    room.phoneOnline = true;
-    room.lastPhonePing = Date.now();
-    if (room.connected) {
-      disconnectRoomWS(room, `وضع الاستعداد · المنصة نشطة على هاتفك (منع تصادم الجلسات)`);
-    }
-  }
-
-  if (body.ssid && body.ssid !== room.ssid) {
-    room.ssid = String(body.ssid).trim();
-    room.active = true;
-    room.running = true;
-  }
-  if (typeof body.isDemo === 'boolean') {
-    room.isDemo = body.isDemo;
-    room.accountType = body.isDemo ? "demo" : "real";
-  }
-  if (body.amount && Number(body.amount) > 0) room.amount = Number(body.amount);
-  if (typeof body.active === 'boolean') {
-    room.active = body.active;
-    room.running = body.active;
-  }
-
-  const { ws, pingTimer, reconnectTimer, pendingOrder, ssid, ...safeState } = room;
-  res.status(200).json({ ...safeState, ok: true, status: "ok", healthy: true, serverTime: Date.now() });
+  res.json({ ok: true, rooms: Object.values(rooms).map(r => ({ license: r.license, connected: r.connected, wins: r.wins, losses: r.losses, netProfit: r.netProfit, message: r.message })) });
 });
 
 setInterval(() => {
@@ -246,6 +186,4 @@ setInterval(() => {
 }, 7 * 60 * 1000);
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => {
-  console.log(`DOLLAR 701 Anti-Collision Cloud Server ready on port ${PORT}`);
-});
+app.listen(PORT, () => console.log(`DOLLAR 701 VIP Cloud Engine ready on port ${PORT}`));
