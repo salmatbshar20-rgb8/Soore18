@@ -50,7 +50,7 @@ function getRoom(licenseKey) {
       lastHeartbeat: Date.now(),
       reconnectCount: 0,
       pairsCount: ALL_16_PAIRS.length,
-      message: `بث أسعار V11.1 مستمر 24/7 · ترخيص (${key})`,
+      message: `بث أسعار مستمر 24/7 · ترخيص (${key})`,
       ws: null,
       pingTimer: null,
       reconnectTimer: null,
@@ -71,7 +71,7 @@ function connectRoomWS(room) {
   clearRoomTimers(room);
   if (!room.ssid || !room.active) {
     room.connected = false;
-    room.message = `ترخيص (${room.license}) جاهز · بانتظار الجلسة`;
+    room.message = `ترخيص (${room.license}) جاهز · بانتظار مفتاح الجلسة`;
     return;
   }
 
@@ -249,7 +249,7 @@ setInterval(() => {
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
-  console.log(`DOLLAR 701 V11.1 Cloud Server 24/7 active on port ${PORT}`);
+  console.log(`DOLLAR 701 Cloud Server 24/7 active on port ${PORT}`);
   const ownerRoom = getRoom("bshar");
   if (ownerRoom && ownerRoom.ssid) connectRoomWS(ownerRoom);
 });
