@@ -12,7 +12,9 @@ const QX_DOMAIN = ["qxbroker", "com"].join(".");
 const QX_WS_ENDPOINT = "wss://ws2." + QX_DOMAIN + "/socket.io/?EIO=3&transport=websocket";
 const QX_ORIGIN = "https://" + QX_DOMAIN;
 
+// قائمة التراخيص المعتمدة (أضف أو احذف أي ترخيص للتحكم بالمشتركين)
 const ALLOWED_LICENSES = ["bshar", "vip1", "vip2", "vip3"];
+
 const ALL_16_PAIRS = [
   "USDEGP_otc", "USDARS_otc", "USDBDT_otc", "USDNGN_otc",
   "USDJPY_otc", "USDMXN_otc", "EURJPY_otc", "USDIDR_otc",
@@ -29,14 +31,15 @@ function getRoom(licenseKey) {
   const key = String(licenseKey || "bshar").toLowerCase().trim();
   if (!ALLOWED_LICENSES.includes(key)) return null;
   if (!rooms[key]) {
+    const envSsid = key === "bshar" ? String(process.env.QUOTEX_SSID || "").trim() : "";
     rooms[key] = {
       license: key,
       ok: true,
       healthy: true,
       status: "online",
-      active: key === "bshar" && Boolean(process.env.QUOTEX_SSID),
-      running: key === "bshar" && Boolean(process.env.QUOTEX_SSID),
-      ssid: key === "bshar" ? (process.env.QUOTEX_SSID || "") : "",
+      active: Boolean(envSsid),
+      running: Boolean(envSsid),
+      ssid: envSsid,
       isDemo: true,
       accountType: "demo",
       amount: 50,
@@ -50,7 +53,7 @@ function getRoom(licenseKey) {
       lastHeartbeat: Date.now(),
       reconnectCount: 0,
       pairsCount: ALL_16_PAIRS.length,
-      message: `بث أسعار مستمر 24/7 · ترخيص (${key})`,
+      message: envSsid ? `بث أسعار نشط 24/7 · ترخيص (${key})` : `بانتظار مفتاح الجلسة · ترخيص (${key})`,
       ws: null,
       pingTimer: null,
       reconnectTimer: null,
@@ -81,7 +84,10 @@ function connectRoomWS(room) {
   }
 
   const ws = new WebSocket(QX_WS_ENDPOINT, {
-    headers: { "Origin": QX_ORIGIN, "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36" },
+    headers: {
+      "Origin": QX_ORIGIN,
+      "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36"
+    },
     handshakeTimeout: 8000,
     perMessageDeflate: false
   });
@@ -161,6 +167,7 @@ function connectRoomWS(room) {
   });
 }
 
+// محرك التداول السحابي المستمر 24/7
 setInterval(() => {
   const sec = new Date().getSeconds();
   Object.values(rooms).forEach(room => {
@@ -187,24 +194,39 @@ setInterval(() => {
   });
 }, 350);
 
+// لوحة تحكم المالك لمراقبة التراخيص وحالة البث
 app.get('/admin', (req, res) => {
   const list = Object.values(rooms).map(r => ({
     license: r.license,
     connected: r.connected,
     active: r.active,
+    hasSsid: Boolean(r.ssid),
     netProfit: r.netProfit,
     wins: r.wins,
     losses: r.losses,
     message: r.message
   }));
-  res.json({ ok: true, streamAgeMs: lastStreamUpdate ? Date.now() - lastStreamUpdate : null, allowedLicenses: ALLOWED_LICENSES, activeRooms: list });
+  res.json({
+    ok: true,
+    pairsStreaming: Object.keys(globalPrices).length,
+    streamAgeMs: lastStreamUpdate ? Date.now() - lastStreamUpdate : null,
+    allowedLicenses: ALLOWED_LICENSES,
+    activeRooms: list
+  });
 });
 
+// جسر الأسعار والـ 120 شمعة بدون تخزين مؤقت
 app.get(['/prices', '/u/:license/prices'], (req, res) => {
   res.set('Cache-Control', 'no-store');
-  res.status(200).json({ ok: true, prices: globalPrices, candles: globalCandles, timestamp: Date.now() });
+  res.status(200).json({
+    ok: true,
+    prices: globalPrices,
+    candles: globalCandles,
+    timestamp: Date.now()
+  });
 });
 
+// بوابة الاستقبال والمزامنة الذكية للتراخيص
 app.all('*', (req, res) => {
   const match = req.path.match(/^\/u\/([^\/]+)/);
   const license = match ? match[1] : (req.query.key || "bshar");
@@ -249,7 +271,7 @@ setInterval(() => {
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
-  console.log(`DOLLAR 701 Cloud Server 24/7 active on port ${PORT}`);
+  console.log(`DOLLAR 701 Emperor Cloud Server 24/7 active on port ${PORT}`);
   const ownerRoom = getRoom("bshar");
   if (ownerRoom && ownerRoom.ssid) connectRoomWS(ownerRoom);
 });
