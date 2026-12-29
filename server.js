@@ -12,9 +12,7 @@ const QX_DOMAIN = ["qxbroker", "com"].join(".");
 const QX_WS_ENDPOINT = "wss://ws2." + QX_DOMAIN + "/socket.io/?EIO=3&transport=websocket";
 const QX_ORIGIN = "https://" + QX_DOMAIN;
 
-// قائمة التراخيص المعتمدة (أضف أو احذف أي ترخيص للتحكم بالمشتركين)
 const ALLOWED_LICENSES = ["bshar", "vip1", "vip2", "vip3"];
-
 const ALL_16_PAIRS = [
   "USDEGP_otc", "USDARS_otc", "USDBDT_otc", "USDNGN_otc",
   "USDJPY_otc", "USDMXN_otc", "EURJPY_otc", "USDIDR_otc",
@@ -25,7 +23,6 @@ const ALL_16_PAIRS = [
 const rooms = {};
 const globalPrices = {};
 const globalCandles = {};
-let lastStreamUpdate = 0;
 
 function getRoom(licenseKey) {
   const key = String(licenseKey || "bshar").toLowerCase().trim();
@@ -50,44 +47,43 @@ function getRoom(licenseKey) {
       wins: 0,
       losses: 0,
       connected: false,
+      phoneOnline: false,
+      lastPhonePing: 0,
       lastHeartbeat: Date.now(),
       reconnectCount: 0,
       pairsCount: ALL_16_PAIRS.length,
-      message: envSsid ? `بث أسعار نشط 24/7 · ترخيص (${key})` : `بانتظار مفتاح الجلسة · ترخيص (${key})`,
+      message: `خادم الأمير السحابي نشط 24/7 · ترخيص (${key})`,
       ws: null,
       pingTimer: null,
       reconnectTimer: null,
-      watchdogTimer: null,
       pendingOrder: null
     };
   }
   return rooms[key];
 }
 
-function clearRoomTimers(room) {
+function disconnectRoomWS(room, reasonMsg) {
   if (room.pingTimer) { clearInterval(room.pingTimer); room.pingTimer = null; }
   if (room.reconnectTimer) { clearTimeout(room.reconnectTimer); room.reconnectTimer = null; }
-  if (room.watchdogTimer) { clearInterval(room.watchdogTimer); room.watchdogTimer = null; }
-}
-
-function connectRoomWS(room) {
-  clearRoomTimers(room);
-  if (!room.ssid || !room.active) {
-    room.connected = false;
-    room.message = `ترخيص (${room.license}) جاهز · بانتظار مفتاح الجلسة`;
-    return;
-  }
-
   if (room.ws) {
     try { room.ws.removeAllListeners(); room.ws.terminate(); } catch (e) {}
     room.ws = null;
   }
+  room.connected = false;
+  if (reasonMsg) room.message = reasonMsg;
+}
+
+function connectRoomWS(room) {
+  if (room.phoneOnline && Date.now() - room.lastPhonePing < 18000) {
+    disconnectRoomWS(room, `وضع الاستعداد · المنصة نشطة على هاتفك (منع تصادم الجلسات)`);
+    return;
+  }
+
+  disconnectRoomWS(room);
+  if (!room.ssid || !room.active) return;
 
   const ws = new WebSocket(QX_WS_ENDPOINT, {
-    headers: {
-      "Origin": QX_ORIGIN,
-      "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36"
-    },
+    headers: { "Origin": QX_ORIGIN, "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36" },
     handshakeTimeout: 8000,
     perMessageDeflate: false
   });
@@ -96,19 +92,11 @@ function connectRoomWS(room) {
   ws.on('open', () => {
     room.connected = true;
     room.lastHeartbeat = Date.now();
-    room.message = `بث فائق السرعة 24/7 · ترخيص (${room.license})`;
+    room.message = `السيرفر يستلم التداول السحابي 24/7 · ترخيص (${room.license})`;
     ws.send(`42["authorization",{"session":"${room.ssid}","isDemo":${room.isDemo ? 1 : 0},"tournamentId":0}]`);
-
     room.pingTimer = setInterval(() => {
       if (room.ws && room.ws.readyState === WebSocket.OPEN) room.ws.send("2");
     }, 12000);
-
-    room.watchdogTimer = setInterval(() => {
-      if (room.active && room.ssid && Date.now() - room.lastHeartbeat > 15000) {
-        room.reconnectCount++;
-        connectRoomWS(room);
-      }
-    }, 5000);
   });
 
   ws.on('message', (data) => {
@@ -130,15 +118,11 @@ function connectRoomWS(room) {
         const [asset, ts, price] = payload;
         const val = parseFloat(price);
         if (!asset || isNaN(val)) return;
-
-        lastStreamUpdate = Date.now();
-        globalPrices[asset] = { price: val, time: lastStreamUpdate };
-
+        globalPrices[asset] = { price: val, time: Date.now() };
         const min = Math.floor(Number(ts) / 60) * 60;
         if (!globalCandles[asset]) globalCandles[asset] = [];
         const arr = globalCandles[asset];
         const last = arr[arr.length - 1];
-
         if (!last || last.time < min) {
           arr.push({ time: min, open: val, high: val, low: val, close: val });
           if (arr.length > 120) arr.shift();
@@ -158,16 +142,25 @@ function connectRoomWS(room) {
   });
 
   ws.on('close', () => {
-    clearRoomTimers(room);
     room.connected = false;
-    if (room.active && room.ssid) {
+    if (room.active && room.ssid && (!room.phoneOnline || Date.now() - room.lastPhonePing >= 18000)) {
       room.reconnectCount++;
-      room.reconnectTimer = setTimeout(() => connectRoomWS(room), 800);
+      room.reconnectTimer = setTimeout(() => connectRoomWS(room), 1500);
     }
   });
 }
 
-// محرك التداول السحابي المستمر 24/7
+setInterval(() => {
+  Object.values(rooms).forEach(room => {
+    if (room.phoneOnline && Date.now() - room.lastPhonePing > 18000) {
+      room.phoneOnline = false;
+      if (room.active && room.ssid && !room.connected) {
+        connectRoomWS(room);
+      }
+    }
+  });
+}, 4000);
+
 setInterval(() => {
   const sec = new Date().getSeconds();
   Object.values(rooms).forEach(room => {
@@ -189,16 +182,16 @@ setInterval(() => {
       const order = room.pendingOrder;
       room.pendingOrder = null;
       room.ws.send(`42["orders/open",{"asset":"${order.asset}","amount":${room.amount},"time":60,"action":"${order.action}","isDemo":${room.isDemo ? 1 : 0},"requestId":${Date.now()},"optionType":100}]`);
-      room.message = `صفقة (${room.license}): ${order.action.toUpperCase()} على ${order.asset}`;
+      room.message = `صفقة سحابية (${room.license}): ${order.action.toUpperCase()} على ${order.asset}`;
     }
   });
 }, 350);
 
-// لوحة تحكم المالك لمراقبة التراخيص وحالة البث
 app.get('/admin', (req, res) => {
   const list = Object.values(rooms).map(r => ({
     license: r.license,
-    connected: r.connected,
+    phoneOnline: r.phoneOnline,
+    cloudConnected: r.connected,
     active: r.active,
     hasSsid: Boolean(r.ssid),
     netProfit: r.netProfit,
@@ -206,27 +199,14 @@ app.get('/admin', (req, res) => {
     losses: r.losses,
     message: r.message
   }));
-  res.json({
-    ok: true,
-    pairsStreaming: Object.keys(globalPrices).length,
-    streamAgeMs: lastStreamUpdate ? Date.now() - lastStreamUpdate : null,
-    allowedLicenses: ALLOWED_LICENSES,
-    activeRooms: list
-  });
+  res.json({ ok: true, allowedLicenses: ALLOWED_LICENSES, activeRooms: list });
 });
 
-// جسر الأسعار والـ 120 شمعة بدون تخزين مؤقت
 app.get(['/prices', '/u/:license/prices'], (req, res) => {
   res.set('Cache-Control', 'no-store');
-  res.status(200).json({
-    ok: true,
-    prices: globalPrices,
-    candles: globalCandles,
-    timestamp: Date.now()
-  });
+  res.status(200).json({ ok: true, prices: globalPrices, candles: globalCandles, timestamp: Date.now() });
 });
 
-// بوابة الاستقبال والمزامنة الذكية للتراخيص
 app.all('*', (req, res) => {
   const match = req.path.match(/^\/u\/([^\/]+)/);
   const license = match ? match[1] : (req.query.key || "bshar");
@@ -234,18 +214,22 @@ app.all('*', (req, res) => {
   if (!room) return res.status(403).json({ ok: false, error: "ترخيص غير صالح" });
 
   const body = req.body || {};
-  let needNew = false;
+  if (req.method === 'POST' || body.ping || body.ssid || body.quotexConnected) {
+    room.phoneOnline = true;
+    room.lastPhonePing = Date.now();
+    if (room.connected) {
+      disconnectRoomWS(room, `وضع الاستعداد · المنصة نشطة على هاتفك (منع تصادم الجلسات)`);
+    }
+  }
 
   if (body.ssid && body.ssid !== room.ssid) {
     room.ssid = String(body.ssid).trim();
     room.active = true;
     room.running = true;
-    needNew = true;
   }
-  if (typeof body.isDemo === 'boolean' && body.isDemo !== room.isDemo) {
+  if (typeof body.isDemo === 'boolean') {
     room.isDemo = body.isDemo;
     room.accountType = body.isDemo ? "demo" : "real";
-    needNew = true;
   }
   if (body.amount && Number(body.amount) > 0) room.amount = Number(body.amount);
   if (typeof body.active === 'boolean') {
@@ -253,15 +237,7 @@ app.all('*', (req, res) => {
     room.running = body.active;
   }
 
-  if (room.active && room.ssid && (!room.connected || needNew)) {
-    connectRoomWS(room);
-  } else if (!room.active && room.ws) {
-    clearRoomTimers(room);
-    try { room.ws.terminate(); } catch (e) {}
-    room.connected = false;
-  }
-
-  const { ws, pingTimer, reconnectTimer, watchdogTimer, pendingOrder, ssid, ...safeState } = room;
+  const { ws, pingTimer, reconnectTimer, pendingOrder, ssid, ...safeState } = room;
   res.status(200).json({ ...safeState, ok: true, status: "ok", healthy: true, serverTime: Date.now() });
 });
 
@@ -271,7 +247,5 @@ setInterval(() => {
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
-  console.log(`DOLLAR 701 Emperor Cloud Server 24/7 active on port ${PORT}`);
-  const ownerRoom = getRoom("bshar");
-  if (ownerRoom && ownerRoom.ssid) connectRoomWS(ownerRoom);
+  console.log(`DOLLAR 701 Anti-Collision Cloud Server ready on port ${PORT}`);
 });
